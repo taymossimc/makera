@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carvera</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #fff; font-family: sans-serif; }
+  #controller { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #111; }
+  #pip {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    width: 220px;
+    height: 138px;
+    padding: 0;
+    border: 2px solid #fff;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #000;
+    cursor: pointer;
+    z-index: 2;
+  }
+  #pip img, #stage img { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  #pip span, #stage .empty {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    color: #ddd;
+    font-size: 14px;
+  }
+  #stage {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: #000;
+    z-index: 3;
+  }
+  body.live #controller, body.live #pip { display: none; }
+  body.live #stage { display: block; }
+  #bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    padding: 16px;
+    background: linear-gradient(transparent, rgba(0,0,0,.75));
+  }
+  button {
+    font-size: 18px;
+    font-weight: 700;
+    color: #111;
+    background: #fff;
+    border: 0;
+    border-radius: 8px;
+    padding: 12px 18px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<iframe id="controller" title="Carvera controller" src="/vnc.html?autoconnect=1&amp;resize=scale"></iframe>
+<div id="pip" role="button" tabindex="0" title="Open the camera">
+  <img id="pip-img" alt="" src="/cam/latest.jpg">
+  <span id="pip-empty">No camera</span>
+</div>
+<div id="stage">
+  <img id="stage-img" alt="" src="/cam/latest.jpg">
+  <div class="empty" id="stage-empty">No camera</div>
+  <div id="bar">
+    <button id="back" type="button">Back to controls</button>
+    <button id="save" type="button">Save frame</button>
+  </div>
+</div>
+<script>
+const pip = document.getElementById("pip");
+const pipImg = document.getElementById("pip-img");
+const pipEmpty = document.getElementById("pip-empty");
+const stageImg = document.getElementById("stage-img");
+const stageEmpty = document.getElementById("stage-empty");
+
+function showFrame(ok) {
+  pipImg.style.display = ok ? "block" : "none";
+  stageImg.style.display = ok ? "block" : "none";
+  pipEmpty.style.display = ok ? "none" : "flex";
+  stageEmpty.style.display = ok ? "none" : "flex";
+}
+
+function refresh() {
+  const url = "/cam/latest.jpg?t=" + Date.now();
+  pipImg.src = url;
+  stageImg.src = url;
+}
+
+pipImg.addEventListener("load", () => showFrame(true));
+stageImg.addEventListener("load", () => showFrame(true));
+pipImg.addEventListener("error", () => showFrame(false));
+stageImg.addEventListener("error", () => showFrame(false));
+
+pip.addEventListener("click", () => { document.body.classList.add("live"); });
+document.getElementById("back").addEventListener("click", () => {
+  document.body.classList.remove("live");
+});
+document.getElementById("save").addEventListener("click", saveFrame);
+
+async function frameBlob() {
+  const response = await fetch("/cam/latest.jpg?t=" + Date.now(), {
+    cache: "no-store",
+    credentials: "include"
+  });
+  if (response.ok) return await response.blob();
+  const img = pipImg.naturalWidth ? pipImg : stageImg;
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  canvas.getContext("2d").drawImage(img, 0, 0);
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+}
+
+async function saveFrame() {
+  const blob = await frameBlob();
+  if (!blob) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const name = "carvera-" + stamp + ".jpg";
+  try {
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: "JPEG image", accept: { "image/jpeg": [".jpg"] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+}
+
+refresh();
+setInterval(refresh, 400);
+</script>
+</body>
+</html>

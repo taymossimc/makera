@@ -1,4 +1,4 @@
-"""Record a Carvera job as a timelapse and serve the camera page.
+"""Record a Carvera job as a timelapse and serve the camera page and JSON API.
 
 The controller writes ``job-state.json``. While ``playing`` is true this
 process stores a JPEG every few seconds under the host jobs directory, then
@@ -24,6 +24,7 @@ STATE_PATH = Path(os.environ.get("CARVERA_JOB_STATE", "/config/job-state.json"))
 JOBS = Path(os.environ.get("CARVERA_JOBS_DIR", "/jobs"))
 OUTPUT = JOBS / "timelapses"
 INTERVAL = float(os.environ.get("TIMELAPSE_INTERVAL", "2"))
+PREVIEW_INTERVAL = float(os.environ.get("TIMELAPSE_PREVIEW_INTERVAL", "0.4"))
 QUIET_SEC = float(os.environ.get("TIMELAPSE_QUIET_SEC", "180"))
 MAX_BYTES = int(os.environ.get("TIMELAPSE_MAX_BYTES", str(8 * 1024 * 1024 * 1024)))
 WIDTH = os.environ.get("TIMELAPSE_WIDTH", "1280")
@@ -33,14 +34,6 @@ STALE_SEC = 20.0
 
 LATEST = Path("/tmp/carvera-latest.jpg")
 _lock = threading.Lock()
-_status = {
-    "mode": "auto",
-    "recording": False,
-    "file": "",
-    "error": "",
-    "frames": 0,
-    "camera": False,
-}
 
 
 def _now() -> float:
@@ -103,6 +96,34 @@ def _changed(previous: bytes, current: bytes) -> bool:
     return (total / len(current)) > 12
 
 
+def list_videos(limit: int = 50) -> list[dict]:
+    if not OUTPUT.exists():
+        return []
+    movies = sorted(OUTPUT.glob("*.mp4"), key=lambda path: path.stat().st_mtime, reverse=True)
+    result = []
+    for path in movies[:limit]:
+        stat = path.stat()
+        meta: dict = {}
+        sidecar = path.with_suffix(".json")
+        if sidecar.exists():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                meta = {}
+        result.append(
+            {
+                "name": path.name,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "job_id": meta.get("job_id", ""),
+                "file": meta.get("file", ""),
+                "started": meta.get("started", ""),
+                "finished": meta.get("finished", ""),
+            }
+        )
+    return result
+
+
 class Recorder:
     def __init__(self) -> None:
         self.mode = "auto"
@@ -110,7 +131,9 @@ class Recorder:
         self.error = ""
         self.frames = 0
         self.file = ""
+        self.job_id = ""
         self.session: Path | None = None
+        self.last_clip_frame = 0.0
         self.previous = b""
         self.quiet_since: float | None = None
         self._tuned = False
@@ -121,6 +144,7 @@ class Recorder:
                 "mode": self.mode,
                 "recording": self.recording,
                 "file": self.file,
+                "job_id": self.job_id,
                 "error": self.error,
                 "frames": self.frames,
                 "camera": Path(CAM).exists(),
@@ -146,29 +170,28 @@ class Recorder:
     def _grab(self, dest: Path) -> bool:
         dest.parent.mkdir(parents=True, exist_ok=True)
         temporary = dest.with_suffix(".part")
-        result = subprocess.run(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "v4l2",
-                "-input_format",
-                "mjpeg",
-                "-video_size",
-                f"{WIDTH}x{HEIGHT}",
-                "-i",
-                CAM,
-                "-frames:v",
-                "1",
-                "-y",
-                str(temporary),
-            ],
-            check=False,
-            capture_output=True,
-        )
-        if result.returncode != 0 or not temporary.exists():
+        temporary.unlink(missing_ok=True)
+        try:
+            result = subprocess.run(
+                [
+                    "v4l2-ctl",
+                    "-d",
+                    CAM,
+                    f"--set-fmt-video=width={WIDTH},height={HEIGHT},pixelformat=MJPG",
+                    "--stream-mmap",
+                    "--stream-count=1",
+                    f"--stream-to={temporary}",
+                ],
+                check=False,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except subprocess.TimeoutExpired:
+            temporary.unlink(missing_ok=True)
+            self.error = "The camera did not return a frame."
+            return False
+        if result.returncode != 0 or not temporary.exists() or temporary.stat().st_size < 1000:
             temporary.unlink(missing_ok=True)
             self.error = "The camera did not return a frame."
             return False
@@ -201,12 +224,15 @@ class Recorder:
         return self.recording and (_now() - self.quiet_since) < QUIET_SEC
 
     def _start(self, state: dict | None) -> None:
-        name = _safe_stem((state or {}).get("file") or "job")
+        raw_file = (state or {}).get("file") or ""
+        job_id = str((state or {}).get("job_id") or "")
+        name = _safe_stem(raw_file or job_id or "job")
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         session = OUTPUT / f".{name}-{stamp}"
         session.mkdir(parents=True, exist_ok=True)
         meta = {
-            "file": (state or {}).get("file") or "",
+            "job_id": job_id,
+            "file": raw_file,
             "remote_path": (state or {}).get("remote_path") or "",
             "local_path": (state or {}).get("local_path") or "",
             "started": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -216,7 +242,31 @@ class Recorder:
             self.recording = True
             self.frames = 0
             self.file = name
+            self.job_id = job_id
             self.session = session
+            self.last_clip_frame = 0.0
+
+    def _sync_session_meta(self, state: dict | None) -> None:
+        if not state:
+            return
+        job_id = str(state.get("job_id") or "")
+        if not job_id:
+            return
+        with _lock:
+            session = self.session
+            if not self.recording or session is None or self.job_id == job_id:
+                return
+            self.job_id = job_id
+        meta_path = session / "job.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta["job_id"] = job_id
+                if state.get("file") and not meta.get("file"):
+                    meta["file"] = state.get("file")
+                meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            except (OSError, json.JSONDecodeError):
+                pass
 
     def _finish(self) -> None:
         with _lock:
@@ -225,6 +275,7 @@ class Recorder:
             self.frames = 0
             self.session = None
             self.file = ""
+            self.job_id = ""
         if session is None or not session.exists():
             return
         frames = sorted(session.glob("frame-*.jpg"))
@@ -253,6 +304,8 @@ class Recorder:
                     "libx264",
                     "-pix_fmt",
                     "yuv420p",
+                    "-movflags",
+                    "+faststart",
                     "-y",
                     str(movie),
                 ],
@@ -260,6 +313,7 @@ class Recorder:
             )
             if encoded.returncode == 0:
                 meta["finished"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                meta["frames"] = len(frames)
                 movie.with_suffix(".json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
                 shutil.rmtree(session, ignore_errors=True)
                 _prune()
@@ -282,18 +336,21 @@ class Recorder:
                 self._start(state)
             elif recording and not want:
                 self._finish()
+            elif recording:
+                self._sync_session_meta(state)
             with _lock:
                 session = self.session
                 recording = self.recording
                 count = self.frames + 1
-            if recording and session is not None and frame is not None:
+            if recording and session is not None and frame is not None and (_now() - self.last_clip_frame) >= INTERVAL:
                 target = session / f"frame-{count:06d}.jpg"
                 shutil.copyfile(LATEST, target)
+                self.last_clip_frame = _now()
                 with _lock:
                     self.frames = count
             elif not camera:
                 self.error = "Camera is not attached."
-            remaining = INTERVAL - (_now() - started)
+            remaining = PREVIEW_INTERVAL - (_now() - started)
             if remaining > 0:
                 time.sleep(remaining)
 
@@ -311,11 +368,9 @@ def _prune() -> None:
 
 def _page(recorder: Recorder) -> bytes:
     status = recorder.snapshot()
-    movies = []
-    if OUTPUT.exists():
-        movies = sorted(OUTPUT.glob("*.mp4"), key=lambda path: path.stat().st_mtime, reverse=True)
+    videos = list_videos(50)
     items = "\n".join(
-        f'<li><a href="/videos/{path.name}">{path.name}</a></li>' for path in movies[:50]
+        f'<li><a href="videos/{v["name"]}">{v["name"]}</a></li>' for v in videos
     ) or "<li>No timelapses yet.</li>"
     state = "Recording" if status["recording"] else "Idle"
     camera = "connected" if status["camera"] else "not attached"
@@ -337,8 +392,8 @@ button {{ font-size: 1rem; margin-right: 0.5rem; }}
 <h1>Carvera camera</h1>
 <p>{state}. Camera {camera}. Mode {status["mode"]}. Frames this clip: {status["frames"]}.</p>
 {error}
-<p><img src="/latest.jpg" alt="Latest camera frame"></p>
-<form method="post" action="/override">
+<p><img src="latest.jpg" alt="Latest camera frame"></p>
+<form method="post" action="override">
 <button name="mode" value="auto">Follow the job</button>
 <button name="mode" value="on">Record now</button>
 <button name="mode" value="off">Stop</button>
@@ -364,9 +419,19 @@ def make_handler(recorder: Recorder):
                 body = _page(recorder)
                 self._send(200, "text/html; charset=utf-8", body)
                 return
+            if path == "/api/status":
+                payload = recorder.snapshot()
+                payload["videos"] = list_videos(50)
+                self._send(200, "application/json; charset=utf-8", (json.dumps(payload) + "\n").encode("utf-8"))
+                return
             if path == "/latest.jpg":
                 if LATEST.exists():
-                    self._send(200, "image/jpeg", LATEST.read_bytes())
+                    try:
+                        data = LATEST.read_bytes()
+                    except OSError:
+                        self._send(404, "text/plain", b"No frame yet.\n")
+                        return
+                    self._send(200, "image/jpeg", data)
                 else:
                     self._send(404, "text/plain", b"No frame yet.\n")
                 return
@@ -383,34 +448,56 @@ def make_handler(recorder: Recorder):
                 self._send(404, "text/plain", b"Not found.\n")
                 return
             length = int(self.headers.get("Content-Length", "0"))
-            form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
-            mode = (form.get("mode") or ["auto"])[0]
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length > 0 else ""
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            accept = (self.headers.get("Accept") or "").lower()
+            if "application/json" in ctype:
+                try:
+                    data = json.loads(raw or "{}")
+                    mode = str(data.get("mode") or "auto")
+                except json.JSONDecodeError:
+                    self._send(400, "application/json; charset=utf-8", b'{"error":"Invalid JSON"}\n')
+                    return
+            else:
+                form = parse_qs(raw)
+                mode = (form.get("mode") or ["auto"])[0]
             recorder.set_mode(mode)
+            if "application/json" in accept or "application/json" in ctype:
+                payload = recorder.snapshot()
+                self._send(200, "application/json; charset=utf-8", (json.dumps(payload) + "\n").encode("utf-8"))
+                return
             self.send_response(303)
-            self.send_header("Location", "/")
+            self.send_header("Location", "./")
             self.end_headers()
 
         def _send_file(self, path: Path, content_type: str) -> None:
             size = path.stat().st_size
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            with path.open("rb") as handle:
-                while True:
-                    chunk = handle.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Accept-Ranges", "none")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with path.open("rb") as handle:
+                    while True:
+                        chunk = handle.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send(self, status: int, content_type: str, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
     return Handler
 

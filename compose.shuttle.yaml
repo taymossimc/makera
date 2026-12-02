@@ -1,0 +1,5 @@
+# Added by scripts/up.sh when the Contour ShuttleXpress USB jog wheel is present.
+services:
+  controller:
+    devices:
+      - ${CARVERA_SHUTTLE_DEVICE:?set CARVERA_SHUTTLE_DEVICE}:/dev/carvera-shuttle

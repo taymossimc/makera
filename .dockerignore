@@ -1,7 +1,10 @@
 .git
-controller/.git
+.gitignore
+3d_mesh_maker
 jobs
 config
 secrets
 **/__pycache__
 **/*.pyc
+*.egg-info
+.pytest_cache

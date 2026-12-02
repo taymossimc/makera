@@ -5,3 +5,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="c
 # idVendor and idProduct are the UVC camera on the reference machine. Change them
 # for a different webcam, then rerun scripts/install-udev.sh.
 SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="32e6", ATTRS{idProduct}=="9221", SYMLINK+="carvera-cam", GROUP="video", MODE="0660"
+
+# Contour Design ShuttleXpress USB jog/shuttle wheel.
+# Raw hidraw access is required so spring-loaded ring release (value 0) is never dropped.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b33", ATTRS{idProduct}=="0020", SYMLINK+="carvera-shuttle", GROUP="plugdev", MODE="0660"

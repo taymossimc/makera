@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carvera Control Portal</title>
+<link rel="stylesheet" href="/static/portal.css?v=3">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">
+    <span class="brand-title">Carvera</span>
+    <span id="access-badge" class="pill pill-muted">Checking…</span>
+  </div>
+  <nav id="tabs" role="tablist">
+    <button class="tab active" data-tab="queue" type="button">Queue <span id="queue-count" class="count">0</span></button>
+    <button class="tab" data-tab="controller" type="button">Controller</button>
+    <button class="tab" data-tab="create" type="button">Create Job</button>
+    <button class="tab" data-tab="reports" type="button">Reports</button>
+    <button class="tab" data-tab="tools" type="button">Tools &amp; Cam</button>
+  </nav>
+  <div class="status-strip">
+    <span id="wheel-pill" class="pill pill-muted hidden">Wheel: —</span>
+    <span id="machine-pill" class="pill pill-muted">Machine: N/A</span>
+    <span id="rec-pill" class="pill pill-muted">Cam: Idle</span>
+  </div>
+</header>
+
+<main id="app">
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <!-- QUEUE TAB -->
+  <section id="tab-queue" class="view active">
+    <div class="view-head">
+      <div>
+        <h1>Job Queue</h1>
+        <p id="queue-subtitle" class="muted">Create and simulate jobs from anywhere; load and start them on-site at the touchscreen.</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-primary" data-goto="create" type="button">+ New Job</button>
+        <button class="btn" id="refresh-queue" type="button">Refresh</button>
+      </div>
+    </div>
+    <div id="active-banner" class="banner hidden"></div>
+    <div id="queue-list" class="card-grid"></div>
+    <details id="history-jobs-box" class="section-collapse">
+      <summary>Completed / Archived Queue Items (<span id="archived-count">0</span>)</summary>
+      <div id="archived-list" class="card-grid"></div>
+    </details>
+  </section>
+
+  <!-- CONTROLLER TAB -->
+  <section id="tab-controller" class="view view-controller">
+    <div id="controller-strip">
+      <span id="ctrl-job-label">No portal job staged</span>
+      <div class="strip-actions">
+        <button class="btn btn-sm" id="ctrl-anchor1" type="button">Set Anchor1</button>
+        <button class="btn btn-sm" id="ctrl-zprobe-prep" type="button">1. Probe → Origin</button>
+        <button class="btn btn-sm btn-ok" id="ctrl-zprobe-touch" type="button">2. Probe Z Here</button>
+        <button class="btn btn-sm btn-primary" id="ctrl-margin-scan" type="button">Probe + Margin Scan</button>
+        <button class="btn btn-sm" id="ctrl-open-cam" type="button">Fullscreen Camera</button>
+        <button class="btn btn-sm" data-goto="queue" type="button">Back to Queue</button>
+      </div>
+    </div>
+    <div id="vnc-wrap">
+      <iframe id="controller-frame" title="Carvera Controller" data-src="/vnc.html?autoconnect=1&amp;resize=scale"></iframe>
+      <div id="pip" role="button" tabindex="0" title="Expand camera">
+        <img id="pip-img" alt="Live camera" src="/cam/latest.jpg">
+        <span id="pip-empty">No camera</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- CREATE JOB TAB -->
+  <section id="tab-create" class="view">
+    <div class="view-head">
+      <div>
+        <h1>Create CNC Job</h1>
+        <p class="muted">Generate Carvera toolpaths and safety simulations locally on Palamedes.</p>
+      </div>
+    </div>
+
+    <div class="subtabs" id="create-subtabs">
+      <button class="subtab active" data-form="coin" type="button">Coin (SVG → 2.5D CAM)</button>
+      <button class="subtab" data-form="rotary" type="button">4th-Axis Rotary (STL → CAM)</button>
+      <button class="subtab" data-form="gcode" type="button">Upload &amp; Verify G-Code (.nc)</button>
+    </div>
+
+    <!-- Coin Form -->
+    <form id="form-coin" class="panel-form active">
+      <div class="form-grid">
+        <label class="span-2">
+          <span>SVG Artwork (black shapes raised, white cut out)</span>
+          <input type="file" name="svg" accept=".svg,image/svg+xml" required>
+        </label>
+        <label>
+          <span>Job Title (optional)</span>
+          <input type="text" name="title" placeholder="e.g. Crest Coin Dome">
+        </label>
+        <label>
+          <span>Relief Strategy</span>
+          <select name="strategy">
+            <option value="dome" selected>Dome (rounded arc)</option>
+            <option value="bevel">Bevel (flat top + sloped shoulder)</option>
+            <option value="square">Square (angled wall)</option>
+            <option value="terrace">Terrace (stepped levels)</option>
+          </select>
+        </label>
+        <label>
+          <span>Blank Diameter (mm)</span>
+          <input type="number" name="diameter" step="0.5" value="40">
+        </label>
+        <label>
+          <span>Rim Inset (mm)</span>
+          <input type="number" name="inset" step="0.1" value="1.5">
+        </label>
+        <label>
+          <span>Relief Height (mm)</span>
+          <input type="number" name="height" step="0.05" value="0.30">
+        </label>
+        <label>
+          <span>Blank Thickness (mm)</span>
+          <input type="number" name="thickness" step="0.1" value="2.5">
+        </label>
+        <label>
+          <span>Peak Z Below Top (mm)</span>
+          <input type="number" name="peak_z" step="0.01" value="-0.05">
+        </label>
+        <label>
+          <span>Grid Pitch (mm)</span>
+          <input type="number" name="pitch" step="0.01" value="0.08">
+        </label>
+        <label>
+          <span>Roughing Tool</span>
+          <select name="rough_tool" class="tool-select" data-default="flat_25"></select>
+        </label>
+        <label>
+          <span>Finishing Tool</span>
+          <select name="finish_tool" class="tool-select" data-default="eng_05_30"></select>
+        </label>
+      </div>
+      <div class="form-footer">
+        <button class="btn btn-primary btn-lg" type="submit">Generate Coin Relief &amp; Queue Job</button>
+      </div>
+    </form>
+
+    <!-- Rotary Form -->
+    <form id="form-rotary" class="panel-form">
+      <div class="form-grid">
+        <label class="span-2">
+          <span>3D Model STL (Z-up, centered at X=0, Y=0, base at Z=0)</span>
+          <input type="file" name="stl" accept=".stl" required>
+        </label>
+        <label>
+          <span>Job Title (optional)</span>
+          <input type="text" name="title" placeholder="e.g. Rabbit Knight 6061">
+        </label>
+        <label>
+          <span>Stock Cross-Section</span>
+          <select name="square_stock">
+            <option value="true" selected>Square Bar (includes corner-clearing)</option>
+            <option value="false">Round Bar</option>
+          </select>
+        </label>
+        <label>
+          <span>Stock Length X (mm)</span>
+          <input type="number" name="stock_length" step="1" value="100">
+        </label>
+        <label>
+          <span>Stock Width / Diameter (mm)</span>
+          <input type="number" name="stock_width" step="0.5" value="35">
+        </label>
+        <label>
+          <span>Model Base X from Chuck (mm)</span>
+          <input type="number" name="base_x" step="0.5" value="19.5">
+        </label>
+        <label>
+          <span>Machining X Window (min / max mm)</span>
+          <div class="inline-pair">
+            <input type="number" name="x_min" step="0.5" value="15.5">
+            <input type="number" name="x_max" step="0.5" value="88.5">
+          </div>
+        </label>
+        <label>
+          <span>Map Pitch / Angle Step (mm / deg)</span>
+          <div class="inline-pair">
+            <input type="number" name="pitch" step="0.05" value="0.20">
+            <input type="number" name="angle_step" step="0.5" value="2.0">
+          </div>
+        </label>
+        <label>
+          <span>Collet Holder Clearance (radius / stickout mm)</span>
+          <div class="inline-pair">
+            <input type="number" name="holder_r" step="0.5" value="8.0">
+            <input type="number" name="holder_l" step="0.5" value="16.0">
+          </div>
+        </label>
+        <label>
+          <span>Op 1: Roughing Tool</span>
+          <select name="rough_tool" class="tool-select" data-allow-none="1" data-default="flat_25"></select>
+        </label>
+        <label>
+          <span>Op 2: Ball Semi-Finish Tool</span>
+          <select name="ball_tool" class="tool-select" data-allow-none="1" data-default="ball_4_metal"></select>
+        </label>
+        <label>
+          <span>Op 3: Engraving Finish Tool</span>
+          <select name="engrave_tool" class="tool-select" data-allow-none="1" data-default="eng_05_30"></select>
+        </label>
+      </div>
+      <p class="muted note-box">Operations using different collets (e.g., 4 mm ball vs 3.175 mm bits) are automatically split into sequenced queue entries with collet-change warnings.</p>
+      <div class="form-footer">
+        <button class="btn btn-primary btn-lg" type="submit">Audit STL, Generate Rotary CAM &amp; Queue</button>
+      </div>
+    </form>
+
+    <!-- G-code Upload Form -->
+    <form id="form-gcode" class="panel-form">
+      <div class="form-grid">
+        <label class="span-2">
+          <span>G-Code Program (.nc / .gcode)</span>
+          <input type="file" name="gcode" accept=".nc,.gcode,.cnc,.tap" required>
+        </label>
+        <label class="span-2">
+          <span>Optional Reference STL (enables model-aware Safe Finish post-processing)</span>
+          <input type="file" name="stl" accept=".stl">
+        </label>
+        <label>
+          <span>Job Title (optional)</span>
+          <input type="text" name="title" placeholder="e.g. MakeraStudio Rotary Job">
+        </label>
+        <label>
+          <span>Holder Clearance Spec (R:H mm, comma-separated)</span>
+          <input type="text" name="holders" value="8:15.5">
+        </label>
+        <label>
+          <span>Voxel Sim Pitch (mm)</span>
+          <input type="number" name="pitch" step="0.05" value="0.25">
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" name="run_sim" checked>
+          <span>Run rotary material-removal &amp; holder-clearance simulation</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" name="run_rough_check">
+          <span>Also run time-ordered roughing flute &amp; rapid collision check</span>
+        </label>
+      </div>
+      <div class="form-footer">
+        <button class="btn btn-primary btn-lg" type="submit">Upload, Verify &amp; Queue G-Code</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- REPORTS TAB -->
+  <section id="tab-reports" class="view">
+    <div class="view-head">
+      <div>
+        <h1>Job Reports &amp; Timelapses</h1>
+        <p class="muted">Completed runs, actual vs estimated duration, safety metrics, and encoded webcam timelapses.</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" id="refresh-reports" type="button">Refresh</button>
+      </div>
+    </div>
+    <div id="reports-list" class="report-list"></div>
+  </section>
+
+  <!-- TOOLS & CAMERA TAB -->
+  <section id="tab-tools" class="view">
+    <div class="two-col">
+      <div class="card">
+        <div class="card-head">
+          <h2>Live Camera &amp; Timelapse</h2>
+          <span id="cam-detail-status" class="pill pill-muted">Idle</span>
+        </div>
+        <div class="cam-box">
+          <img id="cam-tab-img" alt="Live camera" src="/cam/latest.jpg">
+        </div>
+        <div class="btn-row">
+          <button class="btn" data-cam-mode="auto" type="button">Follow the job</button>
+          <button class="btn btn-warn" data-cam-mode="on" type="button">Record now</button>
+          <button class="btn btn-danger" data-cam-mode="off" type="button">Stop</button>
+          <button class="btn" id="cam-tab-save" type="button">Save frame</button>
+        </div>
+        <p id="cam-error" class="error-text"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Tool Library</h2>
+          <div class="btn-row">
+            <button class="btn btn-sm" id="add-tool-btn" type="button">+ Add Tool</button>
+            <button class="btn btn-primary btn-sm" id="save-tools-btn" type="button">Save CSV</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="tools-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Owned</th>
+                <th>Slot</th>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Collet</th>
+                <th>Dia</th>
+                <th>Tip</th>
+                <th>Flute</th>
+                <th>Stickout</th>
+                <th>RPM</th>
+                <th>Feed</th>
+                <th>Plunge</th>
+                <th>StepZ</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Fullscreen camera stage overlay -->
+<div id="stage" class="hidden">
+  <img id="stage-img" alt="Live camera" src="/cam/latest.jpg">
+  <div id="stage-bar">
+    <button class="btn btn-lg" id="stage-back" type="button">Back to Controller</button>
+    <button class="btn btn-lg" id="stage-save" type="button">Save Frame</button>
+    <button class="btn btn-warn btn-lg" data-cam-mode="on" type="button">Record</button>
+    <button class="btn btn-danger btn-lg" data-cam-mode="off" type="button">Stop</button>
+    <button class="btn btn-lg" data-cam-mode="auto" type="button">Auto</button>
+  </div>
+</div>
+
+<!-- Job detail / logs modal -->
+<dialog id="job-modal">
+  <div class="modal-head">
+    <h2 id="modal-title">Job Details</h2>
+    <button class="btn btn-sm" id="modal-close" type="button">Close</button>
+  </div>
+  <div id="modal-body"></div>
+</dialog>
+
+<script src="/static/portal.js?v=5"></script>
+</body>
+</html>

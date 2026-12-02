@@ -1,0 +1,166 @@
+# Chess set configuration for Makera Carvera 4-axis CNC milling (6061 aluminum)
+# All dimensions in millimeters (mm), Z-up, centered at X=0, Y=0, base bottom at Z=0.
+
+global:
+  base_diameter_mm: 35.0
+  max_height_mm: 77.0
+  output_dir: output_stl
+  intermediate_dir: intermediate_meshes
+  preprocessed_dir: preprocessed_images
+  qa_dir: qa_renders
+  reference_dir: reference_images
+  cnc_rules:
+    # Makera Carvera + 4th axis: 0.01 mm resolution, <0.01 mm run-out, 0.01 deg rotary, 1/8" collet.
+    bottom_chamfer_mm: 0.4
+    sdf_pitch_mm: 0.07            # working grid for conditioning (source detail is ~0.08 mm)
+    smooth_sigma_mm: 0.05         # near-surface smoothing that removes decoder stair-stepping
+    # stepped tool silhouette: [distance behind tip mm, radius mm] (0.2 mm tip ... 1/8" shank)
+    tool_profile_mm: [[0.0, 0.10], [1.0, 0.35], [4.0, 0.75], [10.0, 1.60]]
+    despeckle_mm: 0.25            # ignore unreachable slivers thinner than this
+    min_wire_mm: 0.40             # features thinner than this (glasses rims, hair strands) ...
+    wire_grow_mm: 0.06            # ... get this much extra metal on every side (kept, not removed)
+    target_faces: 1000000
+
+pieces:
+  - id: pawn_gothic_floral
+    name: "Pawn - Gothic Floral"
+    role: pawn
+    method: cad_procedural
+    source_image: "reference_images/Pawn - Gothic floral refined concept.png"
+    target_height_mm: 50.0
+    base_height_mm: 10.5
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+
+  - id: rook_st_johns
+    name: "Rook - St Johns"
+    role: rook
+    method: cad_procedural
+    source_image: "reference_images/St Johns - Rook refined concept.png"
+    target_height_mm: 56.0
+    base_height_mm: 10.5
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+
+  - id: knight_rabbit
+    name: "Knight - Rabbit"
+    role: knight
+    method: hunyuan3d_mv
+    source_image: "reference_images/Rabbit - Knight refined concept.png"
+    multiview_sheet: "reference_images/Rabbit - Knight multiview reference.png"
+    target_height_mm: 61.0
+    base_height_mm: 10.5
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.20
+    max_figure_radius_mm: 16.0
+    # free-flying whiskers (0.5-0.6 mm wires, 5-8 mm long) cannot survive milling: trim to 0.2 mm stubs
+    strip_wire_mm: 0.9
+    strip_stub_mm: 0.2
+    strip_z_mm: [36.0, 48.0]
+    # ears moved 1.5 mm each away from the mirror plane: the gap between them was 0.65 mm at the roots, which
+    # no tool could enter (the conditioner fused them) and the 1/8" tools were driven through anyway.  Now the
+    # narrowest point is 3.65 mm, so a 3.175 mm cutter passes with ~0.2 mm to spare on each side.
+    midplane_spread:
+      add_mm: 3.0
+      z_ramp_mm: [48.5, 51.5]     # ear roots; the skull below 48.5 mm is untouched
+      split_halfwidth_mm: 0.25
+
+  - id: bishop_henry
+    name: "Bishop - Henry"
+    role: bishop
+    method: hunyuan3d_single
+    source_image: "reference_images/Henry - Bishop refined concept.png"
+    target_height_mm: 66.0
+    base_height_mm: 10.0
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.148
+    max_figure_radius_mm: 16.0
+
+  - id: queen_betsy
+    name: "Queen - Betsy"
+    role: queen
+    method: hunyuan3d_single
+    source_image: "reference_images/Betsy - Queen refined concept.png"
+    target_height_mm: 72.0
+    base_height_mm: 10.0
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.125
+    max_figure_radius_mm: 16.0
+
+  - id: queen_katarina
+    name: "Queen - Katarina"
+    role: queen
+    method: hunyuan3d_single
+    source_image: "reference_images/Katarina - Queen refined concept.png"
+    target_height_mm: 72.0
+    base_height_mm: 10.0
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.132
+    max_figure_radius_mm: 16.0
+
+  - id: king_sam
+    name: "King - Sam"
+    role: king
+    method: hunyuan3d_single
+    source_image: "reference_images/Sam - King concept render.png"
+    target_height_mm: 77.0
+    base_height_mm: 10.0
+    base_emblem: crown_front_quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.158
+    # the same cut plane as an absolute height in the source-mesh frame (independent of head height)
+    figure_cut_y: -0.6793
+    max_figure_radius_mm: 16.0
+    # head reduced 10% relative to the body so the kings match the head/body proportions of the other
+    # figures (src/scale_head.py); pivot = where the fingertip touches the chin, so the pose is preserved
+    source_suffix: headfit
+    head_scale:
+      source_suffix: refined
+      out_suffix: headfit
+      factor: 0.90
+      pivot: [0.035, 0.49, 0.145]
+      ramp_y: [0.42, 0.49]
+
+  - id: king_tay
+    name: "King - Tay"
+    role: king
+    method: hunyuan3d_single
+    # v3: front-facing concept regenerated from the photos in reference_images/Tay/
+    # (original concept: "reference_images/Tay - King tall refined concept.png")
+    source_image: "reference_images/Tay/king_tay_concept_v3_front.jpg"
+    target_height_mm: 77.0
+    base_height_mm: 10.0
+    base_emblem: quatrefoil
+    base_emblem_count: 8
+    figure_cut_ratio: 0.127
+    # top of the AI-generated base in the source-mesh frame (overrides the ratio; independent of head height)
+    figure_cut_y: -0.740
+    # The face is only ~9 mm tall on the piece (~140 px in the full-figure concept), too small for the
+    # image-to-3D models to capture a likeness.  The head is therefore reconstructed separately from a
+    # close-up bust (reference_images/Tay/king_tay_concept_v3_bust.jpg -> preprocessed_images/king_tay_bust.png
+    # -> king_tay_bust_raw.ply -> king_tay_bust_refined.ply) and swapped onto the body by src/graft_head.py.
+    source_suffix: grafted
+    head_graft:
+      body_suffix: refined
+      bust_suffix: bust_refined
+      out_suffix: grafted
+      # bust units -> body units.  0.41 made the head ~8% larger than the body's own and read as too big next
+      # to the other figures; 0.37 (10% smaller) matches their head/body proportions.
+      scale: 0.37
+      rotate_deg: [0, 0, 0]
+      bust_anchor: [-0.035, -0.31, 0.03]    # underside of the chin, head centre (bust frame)
+      body_anchor: [-0.019, 0.465, -0.04]   # same landmark on the full-figure mesh
+      remove_region:                        # old head: everything above the fur collar + chin/neck pocket
+        - {cylinder: {center: [-0.019, -0.06], y: [0.522, 1.05], radius: 0.28}}
+        - {ellipsoid: {center: [-0.014, 0.51, -0.01], radii: [0.135, 0.12, 0.178]}}
+      keep_out:                             # sceptre finial beside the cheek
+        - {sphere: {center: [0.17, 0.49, 0.135], radius: 0.085}}
+        - {sphere: {center: [0.165, 0.585, 0.13], radius: 0.04}}
+      keep_region:                          # bust head above its own collar + chin/neck plug
+        - {box: {min: [-1.0, 0.522, -1.0], max: [1.0, 1.2, 1.0]}}
+        - {ellipsoid: {center: [-0.014, 0.51, -0.01], radii: [0.135, 0.12, 0.178]}}
+    max_figure_radius_mm: 16.0

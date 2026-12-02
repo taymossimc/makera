@@ -1,5 +1,7 @@
-# Added by scripts/up.sh when /dev/carvera exists.
+# Added by scripts/up.sh when the Carvera serial port is present.
+# Keep the host tty name (e.g. /dev/ttyUSB1 -> /dev/ttyUSB1) so pyserial's
+# /sys/class/tty/<name> lookup resolves the FTDI VID:PID and USB serial number.
 services:
   controller:
     devices:
-      - /dev/carvera:/dev/carvera
+      - ${CARVERA_TTY_DEVICE:?set CARVERA_TTY_DEVICE}:${CARVERA_TTY_DEVICE:?set CARVERA_TTY_DEVICE}

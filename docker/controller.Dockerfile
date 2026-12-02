@@ -56,9 +56,10 @@ ENV PYTHONPATH=/opt/carvera-src \
     HOME=/config \
     DISPLAY=:0 \
     CARVERA_JOBS_DIR=/jobs \
-    CARVERA_JOB_STATE=/config/job-state.json
+    CARVERA_JOB_STATE=/config/job-state.json \
+    CARVERA_BRIDGE_PORT=8082
 
-EXPOSE 5900 8080
+EXPOSE 5900 8080 8082
 VOLUME ["/config", "/jobs"]
 
 CMD ["supervisord", "-n", "-c", "/etc/supervisor/conf.d/carvera.conf"]

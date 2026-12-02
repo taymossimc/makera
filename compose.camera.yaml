@@ -1,5 +1,5 @@
-# Added by scripts/up.sh when /dev/carvera-cam exists.
+# Added by scripts/up.sh when a webcam is present.
 services:
   timelapse:
     devices:
-      - /dev/carvera-cam:/dev/video0
+      - ${CARVERA_CAM_DEVICE:?set CARVERA_CAM_DEVICE}:/dev/video0

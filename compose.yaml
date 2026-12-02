@@ -1,4 +1,4 @@
-# Carvera touchscreen stack.
+# Carvera touchscreen and job portal stack.
 # Start with scripts/up.sh so the host user id and optional USB devices are set.
 services:
   controller:
@@ -10,9 +10,10 @@ services:
     user: "${HOST_UID:?set HOST_UID}:${HOST_GID:?set HOST_GID}"
     group_add:
       - "${DIALOUT_GID:-20}"
+      - "${PLUGDEV_GID:-46}"
     ports:
       - "127.0.0.1:8080:8080"
-      - "127.0.0.1:5900:5900"
+      - "127.0.0.1:5901:5900"
     volumes:
       - ./config:/config
       - ./jobs:/jobs
@@ -20,6 +21,7 @@ services:
       HOME: /config
       CARVERA_JOBS_DIR: /jobs
       CARVERA_JOB_STATE: /config/job-state.json
+      CARVERA_BRIDGE_PORT: "8082"
 
   timelapse:
     build: ./timelapse
@@ -38,6 +40,31 @@ services:
     depends_on:
       - controller
 
+  portal:
+    build:
+      context: .
+      dockerfile: portal/Dockerfile
+    image: makera-portal
+    restart: unless-stopped
+    user: "${HOST_UID:?set HOST_UID}:${HOST_GID:?set HOST_GID}"
+    volumes:
+      - ./config:/config
+      - ./jobs:/jobs
+      - ./web:/app/web:ro
+    environment:
+      CARVERA_JOBS_DIR: /jobs
+      CARVERA_CONFIG_DIR: /config
+      CARVERA_JOB_STATE: /config/job-state.json
+      CARVERA_TOOL_LIBRARY: /config/tool_library.csv
+      CARVERA_CONTROLLER_BRIDGE: http://controller:8082
+      CARVERA_TIMELAPSE_URL: http://timelapse:8081
+      PORTAL_WEB_DIR: /app/web
+      PORTAL_PORT: "8090"
+      MPLCONFIGDIR: /tmp/matplotlib
+    depends_on:
+      - controller
+      - timelapse
+
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -45,14 +72,17 @@ services:
       - secrets/caddy.env
     ports:
       - "8443:8443"
+      - "127.0.0.1:8088:8088"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv/panel:ro
       - ./secrets/tls:/certs:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
       - controller
       - timelapse
+      - portal
 
 volumes:
   caddy-data:
