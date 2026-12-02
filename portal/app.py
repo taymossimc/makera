@@ -17,7 +17,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from portal.cam import gcode_sim, metal_safety, tool_library
+from portal.cam import fonts as font_lib
+from portal.cam import gcode_sim, metal_safety, text_engrave, tool_library
 from portal.db import PortalDB
 from portal.tracker import RunTracker
 from portal.worker import CamWorker, checklist_from_gcode_meta
@@ -29,6 +30,7 @@ JOBS_DIR = Path(os.environ.get("CARVERA_JOBS_DIR", "/jobs"))
 CONFIG_DIR = Path(os.environ.get("CARVERA_CONFIG_DIR", "/config"))
 STATE_PATH = Path(os.environ.get("CARVERA_JOB_STATE", str(CONFIG_DIR / "job-state.json")))
 TOOL_LIB_PATH = Path(os.environ.get("CARVERA_TOOL_LIBRARY", str(CONFIG_DIR / "tool_library.csv")))
+FONTS_DIR = Path(os.environ.get("CARVERA_FONTS_DIR", str(CONFIG_DIR / "fonts")))
 PORTAL_DB_PATH = Path(os.environ.get("PORTAL_DB_PATH", str(JOBS_DIR / "portal.db")))
 BRIDGE_URL = os.environ.get("CARVERA_CONTROLLER_BRIDGE", "http://controller:8082").rstrip("/")
 TIMELAPSE_URL = os.environ.get("CARVERA_TIMELAPSE_URL", "http://timelapse:8081").rstrip("/")
@@ -37,7 +39,7 @@ PORTAL_JOBS_ROOT = JOBS_DIR / "portal"
 TIMELAPSES_DIR = JOBS_DIR / "timelapses"
 
 db = PortalDB(PORTAL_DB_PATH)
-worker = CamWorker(db, JOBS_DIR, TOOL_LIB_PATH)
+worker = CamWorker(db, JOBS_DIR, TOOL_LIB_PATH, FONTS_DIR)
 tracker = RunTracker(db, STATE_PATH, TIMELAPSES_DIR)
 
 
@@ -284,6 +286,72 @@ async def create_rotary_job(
         logs="Queued for STL audit + 4th-axis rotary CAM...",
     )
     worker.submit_rotary(jid, job_title, stl_path, params, job_dir)
+    return _present_job(job)
+
+
+class EngraveRequest(BaseModel):
+    title: str = ""
+    width: float = 100.0
+    height: float = 50.0
+    material: str = text_engrave.DEFAULT_MATERIAL
+    tool: str = "eng_05_30"
+    font: str = ""
+    size_mm: float = 5.0
+    style: str = "fill"
+    letter_spacing: float = 0.0
+    line_spacing: float = 1.0
+    h_align: str = "center"
+    h_offset: float = 0.0
+    v_align: str = "center"
+    v_offset: float = 0.0
+    text: str = ""
+    depth: float | None = None
+    origin: str = "corner"
+
+
+@app.get("/api/engrave/options")
+def engrave_options():
+    """Materials, installed fonts (grouped by category and family) and the most-used families."""
+    return text_engrave.options(FONTS_DIR, db.font_usage())
+
+
+@app.post("/api/engrave/preview")
+def engrave_preview(body: EngraveRequest):
+    """Lay the text out and return the shapes for the live preview. Nothing is saved."""
+    try:
+        return text_engrave.preview(body.model_dump(), FONTS_DIR, TOOL_LIB_PATH)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/engrave")
+def create_engrave_job(body: EngraveRequest):
+    params = body.model_dump()
+    try:
+        check = text_engrave.preview(params, FONTS_DIR, TOOL_LIB_PATH)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not body.text.strip() or not check["has_ink"]:
+        raise HTTPException(status_code=400, detail="Type the text to engrave first.")
+    if not check["fits"]:
+        raise HTTPException(status_code=400, detail=check["warnings"][0])
+    params["depth"] = check["cutting"]["depth"]
+    jid = f"job-{uuid.uuid4().hex[:8]}"
+    job_dir = PORTAL_JOBS_ROOT / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    first_line = body.text.strip().split("\n")[0]
+    snippet = first_line if len(first_line) <= 32 else first_line[:31] + "…"
+    job_title = body.title.strip() or f"Engrave: {snippet}"
+    job = db.create_job(
+        job_id=jid,
+        title=job_title,
+        kind="engrave",
+        status="building",
+        params=params,
+        logs="Queued for text engraving toolpath generation...",
+    )
+    db.bump_font_usage(font_lib.family_key_for(body.font))
+    worker.submit_engrave(jid, params, job_dir)
     return _present_job(job)
 
 

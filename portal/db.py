@@ -51,6 +51,12 @@ CREATE TABLE IF NOT EXISTS job_runs (
     timelapse_json TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS font_usage (
+    family TEXT PRIMARY KEY,
+    uses INTEGER NOT NULL DEFAULT 0,
+    last_used TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -309,6 +315,26 @@ class PortalDB:
                 (limit,),
             ).fetchall()
             return [_decode_run(r) for r in rows]
+
+    # ---- engraving font usage ----
+
+    def bump_font_usage(self, family: str) -> None:
+        """Count one more engraving job made with this font family."""
+        if not family:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO font_usage (family, uses, last_used) VALUES (?, 1, ?)
+                ON CONFLICT(family) DO UPDATE SET uses = uses + 1, last_used = excluded.last_used
+                """,
+                (family, utcnow_iso()),
+            )
+
+    def font_usage(self) -> dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT family, uses FROM font_usage").fetchall()
+            return {r["family"]: int(r["uses"]) for r in rows}
 
     def has_run_with_timelapse(self, mp4_name: str) -> bool:
         with self._connect() as conn:

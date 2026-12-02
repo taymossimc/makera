@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Carvera Control Portal</title>
-<link rel="stylesheet" href="/static/portal.css?v=3">
+<link rel="stylesheet" href="/static/portal.css?v=4">
 </head>
 <body>
 <header id="topbar">
@@ -82,6 +82,7 @@
 
     <div class="subtabs" id="create-subtabs">
       <button class="subtab active" data-form="coin" type="button">Coin (SVG → 2.5D CAM)</button>
+      <button class="subtab" data-form="engrave" type="button">Engrave Text</button>
       <button class="subtab" data-form="rotary" type="button">4th-Axis Rotary (STL → CAM)</button>
       <button class="subtab" data-form="gcode" type="button">Upload &amp; Verify G-Code (.nc)</button>
     </div>
@@ -141,6 +142,110 @@
       </div>
       <div class="form-footer">
         <button class="btn btn-primary btn-lg" type="submit">Generate Coin Relief &amp; Queue Job</button>
+      </div>
+    </form>
+
+    <!-- Engrave Text Form -->
+    <form id="form-engrave" class="panel-form" novalidate>
+      <div class="form-grid">
+        <label>
+          <span>Surface Size (width X / height Y, mm)</span>
+          <div class="inline-pair">
+            <input type="number" name="width" step="0.5" min="1" max="400" value="100" aria-label="Surface width in mm">
+            <input type="number" name="height" step="0.5" min="1" max="400" value="50" aria-label="Surface height in mm">
+          </div>
+        </label>
+        <label>
+          <span>Material</span>
+          <select name="material"></select>
+        </label>
+        <label>
+          <span>Engraving Depth (mm)</span>
+          <input type="number" name="depth" step="0.01" min="0.01" max="3" value="0.15">
+        </label>
+        <label>
+          <span>Engraving Tool</span>
+          <select name="tool" class="tool-select" data-default="eng_05_30"></select>
+        </label>
+        <label>
+          <span>Font</span>
+          <select name="family"></select>
+        </label>
+        <label>
+          <span>Font Style</span>
+          <select name="font"></select>
+        </label>
+        <label>
+          <span>Letter Height (capitals, mm)</span>
+          <div class="inline-pair">
+            <select name="size_choice" aria-label="Letter height"></select>
+            <input type="number" name="size_custom" step="0.1" min="0.5" max="200" placeholder="Custom mm" aria-label="Custom letter height in mm" disabled>
+          </div>
+        </label>
+        <label>
+          <span>Engraving Style</span>
+          <select name="style">
+            <option value="fill" selected>Filled letters</option>
+            <option value="outline">Outline only</option>
+          </select>
+        </label>
+        <label>
+          <span>Letter Spacing (mm) / Line Spacing (×)</span>
+          <div class="inline-pair">
+            <input type="number" name="letter_spacing" step="0.05" min="-5" max="50" value="0" aria-label="Extra letter spacing in mm">
+            <input type="number" name="line_spacing" step="0.05" min="0.5" max="5" value="1" aria-label="Line spacing multiplier">
+          </div>
+        </label>
+        <label>
+          <span>Horizontal Alignment / Offset (mm)</span>
+          <div class="inline-pair">
+            <select name="h_align" aria-label="Horizontal alignment">
+              <option value="left">Left</option>
+              <option value="center" selected>Centered</option>
+              <option value="right">Right</option>
+            </select>
+            <input type="number" name="h_offset" step="0.5" min="0" value="2" aria-label="Horizontal offset in mm" disabled>
+          </div>
+        </label>
+        <label>
+          <span>Vertical Alignment / Offset (mm)</span>
+          <div class="inline-pair">
+            <select name="v_align" aria-label="Vertical alignment">
+              <option value="top">Top</option>
+              <option value="center" selected>Centered</option>
+              <option value="bottom">Bottom</option>
+            </select>
+            <input type="number" name="v_offset" step="0.5" min="0" value="2" aria-label="Vertical offset in mm" disabled>
+          </div>
+        </label>
+        <label>
+          <span>Work Origin (X0 Y0)</span>
+          <select name="origin">
+            <option value="corner" selected>Front-left corner of the surface</option>
+            <option value="center">Centre of the surface</option>
+          </select>
+        </label>
+        <label>
+          <span>Job Title (optional)</span>
+          <input type="text" name="title" placeholder="e.g. Tool drawer nameplate">
+        </label>
+      </div>
+
+      <div class="engrave-stage">
+        <div class="engrave-stage-head">
+          <span id="engrave-hint" class="muted">Click the surface and type. Enter starts a new line.</span>
+          <span id="engrave-dims" class="muted"></span>
+        </div>
+        <div id="engrave-surface" class="engrave-surface">
+          <svg id="engrave-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+          <textarea id="engrave-text" name="text" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="2000" aria-label="Text to engrave"></textarea>
+        </div>
+        <p id="engrave-info" class="muted engrave-info"></p>
+        <p id="engrave-warn" class="error-text engrave-warn"></p>
+      </div>
+
+      <div class="form-footer">
+        <button class="btn btn-primary btn-lg" type="submit">Generate Engraving G-Code &amp; Queue Job</button>
       </div>
     </form>
 
@@ -344,6 +449,6 @@
   <div id="modal-body"></div>
 </dialog>
 
-<script src="/static/portal.js?v=5"></script>
+<script src="/static/portal.js?v=6"></script>
 </body>
 </html>

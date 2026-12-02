@@ -264,7 +264,10 @@ function renderJobCard(job, idx, activeList) {
 
   const sim = job.sim_summary || {};
   let simStats = "";
-  if (sim.holder_collisions !== undefined) {
+  if (sim.kind === "engrave_text") {
+    const block = sim.block_mm ? ` · Engraved area: <b>${sim.block_mm[0]} × ${sim.block_mm[1]} mm</b>` : "";
+    simStats = `Depth: <b>${sim.depth_mm} mm</b> · Groove: <b>${Number(sim.cut_width_mm).toFixed(2)} mm</b> · Cutting: <b>${Number(sim.cut_meters).toFixed(2)} m</b>${block}`;
+  } else if (sim.holder_collisions !== undefined) {
     simStats = `Holder hits: <b>${sim.holder_collisions}</b> · Shank rub: <b>${sim.shank_mm3 || 0} mm³</b>`;
   } else if (sim.deepest_z_mm !== undefined) {
     simStats = `Deepest Z: <b>${sim.deepest_z_mm} mm</b> · Relief: <b>${sim.relief_max_mm} mm</b>`;
@@ -608,6 +611,410 @@ function refreshCameraImages() {
   if (!$("#stage").classList.contains("hidden")) $("#stage-img").src = url;
 }
 
+// ---- Engrave Text ----
+
+const ENGRAVE_STORAGE_KEY = "carvera_engrave_v1";
+const ENGRAVE_FIELDS = [
+  "width", "height", "material", "depth", "tool", "family", "font", "size_choice", "size_custom", "style",
+  "letter_spacing", "line_spacing", "h_align", "h_offset", "v_align", "v_offset", "origin", "title", "text",
+];
+const engrave = { options: null, preview: null, error: "", seq: 0, timer: null, ready: false };
+
+function engraveEl(name) {
+  return $("#form-engrave").elements[name];
+}
+
+function engraveFamily(key) {
+  if (!engrave.options) return null;
+  for (const cat of engrave.options.fonts) {
+    const fam = cat.families.find((f) => f.key === key);
+    if (fam) return fam;
+  }
+  return null;
+}
+
+function buildEngraveFontSelect(selectedKey) {
+  const sel = engraveEl("family");
+  const opts = engrave.options;
+  const parts = [];
+  const mostUsed = (opts.most_used || []).map(engraveFamily).filter(Boolean);
+  if (mostUsed.length) {
+    parts.push(
+      `<optgroup label="Most used">${mostUsed
+        .map((f) => `<option value="${esc(f.key)}">${esc(f.name)}</option>`)
+        .join("")}</optgroup>`
+    );
+  }
+  for (const cat of opts.fonts) {
+    const label = cat.category === "Single-line" ? "Single-line (fastest to engrave)" : cat.category;
+    parts.push(
+      `<optgroup label="${esc(label)}">${cat.families
+        .map((f) => `<option value="${esc(f.key)}">${esc(f.name)}</option>`)
+        .join("")}</optgroup>`
+    );
+  }
+  sel.innerHTML = parts.join("") || `<option value="">No fonts installed (run scripts/fetch-fonts.py)</option>`;
+  const fallback = mostUsed[0] ? mostUsed[0].key : engraveFamily("Sans serif/Roboto") ? "Sans serif/Roboto" : sel.value;
+  sel.value = engraveFamily(selectedKey) ? selectedKey : fallback;
+}
+
+function buildEngraveStyleSelect(preferName) {
+  const fam = engraveFamily(engraveEl("family").value);
+  const sel = engraveEl("font");
+  const styles = fam ? fam.styles : [];
+  sel.innerHTML = styles.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+  const pick = styles.find((s) => s.name === preferName) || styles.find((s) => s.name === "Regular") || styles[0];
+  if (pick) sel.value = pick.id;
+  sel.disabled = styles.length < 2;
+  // Single-line fonts are always cut as one pass per stroke, so the fill/outline choice does not apply.
+  const styleSel = engraveEl("style");
+  const single = Boolean(fam && fam.kind === "stroke");
+  const chosen = engraveStyleChoice();
+  styleSel.dataset.choice = chosen;
+  styleSel.dataset.single = single ? "1" : "0";
+  styleSel.innerHTML = single
+    ? `<option value="fill">Single line (one pass per stroke)</option>`
+    : `<option value="fill">Filled letters</option><option value="outline">Outline only</option>`;
+  if (!single) styleSel.value = chosen;
+  styleSel.disabled = single;
+}
+
+// The fill/outline choice, remembered while a single-line font has the control locked.
+function engraveStyleChoice() {
+  const styleSel = engraveEl("style");
+  const value = styleSel.dataset.single === "1" ? styleSel.dataset.choice : styleSel.value;
+  return value === "outline" ? "outline" : "fill";
+}
+
+function syncEngraveControls() {
+  engraveEl("size_custom").disabled = engraveEl("size_choice").value !== "custom";
+  engraveEl("h_offset").disabled = engraveEl("h_align").value === "center";
+  engraveEl("v_offset").disabled = engraveEl("v_align").value === "center";
+}
+
+function engraveParams() {
+  const num = (name, fallback) => {
+    const v = parseFloat(engraveEl(name).value);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const sizeChoice = engraveEl("size_choice").value;
+  const depth = parseFloat(engraveEl("depth").value);
+  return {
+    title: engraveEl("title").value,
+    width: num("width", 100),
+    height: num("height", 50),
+    material: engraveEl("material").value,
+    tool: engraveEl("tool").value,
+    font: engraveEl("font").value,
+    size_mm: sizeChoice === "custom" ? num("size_custom", 5) : parseFloat(sizeChoice) || 5,
+    style: engraveStyleChoice(),
+    letter_spacing: num("letter_spacing", 0),
+    line_spacing: num("line_spacing", 1),
+    h_align: engraveEl("h_align").value,
+    h_offset: num("h_offset", 0),
+    v_align: engraveEl("v_align").value,
+    v_offset: num("v_offset", 0),
+    text: engraveEl("text").value,
+    depth: Number.isFinite(depth) ? depth : null,
+    origin: engraveEl("origin").value,
+  };
+}
+
+function saveEngraveForm() {
+  if (!engrave.ready) return;
+  const data = {};
+  for (const name of ENGRAVE_FIELDS) data[name] = engraveEl(name).value;
+  data.style = engraveStyleChoice();
+  const fontSel = engraveEl("font");
+  data.style_name = fontSel.selectedOptions[0] ? fontSel.selectedOptions[0].textContent : "";
+  try {
+    localStorage.setItem(ENGRAVE_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function loadSavedEngraveForm() {
+  try {
+    return JSON.parse(localStorage.getItem(ENGRAVE_STORAGE_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function scheduleEngravePreview(delay = 90) {
+  if (!engrave.ready) return;
+  clearTimeout(engrave.timer);
+  engrave.timer = setTimeout(refreshEngravePreview, delay);
+}
+
+async function refreshEngravePreview() {
+  const seq = ++engrave.seq;
+  const params = engraveParams();
+  if (!params.font || !params.tool) {
+    renderEngraveSurface();
+    return;
+  }
+  try {
+    const data = await api("/api/engrave/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    if (seq !== engrave.seq) return; // a newer request is already on its way
+    engrave.preview = data;
+    engrave.error = "";
+  } catch (err) {
+    if (seq !== engrave.seq) return;
+    engrave.error = err.message;
+  }
+  renderEngraveSurface();
+}
+
+function engraveNum(v, digits = 2) {
+  return String(Number(Number(v).toFixed(digits)));
+}
+
+function renderEngraveSurface() {
+  const pv = engrave.preview;
+  const W = Math.max(1, parseFloat(engraveEl("width").value) || (pv ? pv.surface.width : 100));
+  const H = Math.max(1, parseFloat(engraveEl("height").value) || (pv ? pv.surface.height : 50));
+  const wrap = $("#engrave-surface");
+  wrap.style.aspectRatio = `${W} / ${H}`;
+  wrap.style.maxWidth = `calc(46vh * ${W / H})`;
+  const svg = $("#engrave-svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const mat = pv ? pv.material : { swatch: "#c7ccd4", cut: "#5a626e" };
+  const unit = Math.min(W, H);
+  const parts = [`<rect x="0" y="0" width="${W}" height="${H}" fill="${esc(mat.swatch)}"/>`];
+
+  // Work origin: X axis in red, Y axis in green.
+  const centerOrigin = engraveEl("origin").value === "center";
+  const ox = centerOrigin ? W / 2 : 0;
+  const oy = centerOrigin ? H / 2 : H;
+  const arm = unit * 0.09;
+  const lw = unit * 0.012;
+  parts.push(
+    `<g stroke-width="${lw}" stroke-linecap="round" opacity="0.85">` +
+      `<line x1="${ox}" y1="${oy}" x2="${ox + arm}" y2="${oy}" stroke="#dc2626"/>` +
+      `<line x1="${ox}" y1="${oy}" x2="${ox}" y2="${oy - arm}" stroke="#16a34a"/>` +
+      `<circle cx="${ox}" cy="${oy}" r="${lw * 1.4}" fill="#111827" stroke="none"/></g>`
+  );
+
+  const usable = pv && Math.abs(pv.surface.width - W) < 1e-6 && Math.abs(pv.surface.height - H) < 1e-6;
+  if (usable && pv.placements.length) {
+    const sc = pv.scale;
+    const defs = Object.entries(pv.glyphs)
+      .map(([key, d]) => `<path id="eg-${esc(key)}" d="${esc(d)}"/>`)
+      .join("");
+    const uses = pv.placements
+      .map(([key, x, y]) => `<use href="#eg-${esc(key)}" transform="translate(${x} ${H - y}) scale(${sc} ${-sc})"/>`)
+      .join("");
+    const paint =
+      pv.mode === "fill"
+        ? `fill="${esc(mat.cut)}"`
+        : `fill="none" stroke="${esc(mat.cut)}" stroke-width="${pv.cut_width_mm / sc}" stroke-linecap="round" stroke-linejoin="round"`;
+    parts.push(`<defs>${defs}</defs><g ${paint}>${uses}</g>`);
+  } else if (!engraveEl("text").value) {
+    parts.push(
+      `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" dominant-baseline="middle" font-family="system-ui, sans-serif" ` +
+        `font-size="${Math.min(W / 13, H / 3.2)}" fill="${esc(mat.cut)}" opacity="0.6">Click here and type</text>`
+    );
+  }
+  if (usable && !pv.fits && pv.bbox) {
+    const [x0, y0, x1, y1] = pv.bbox;
+    parts.push(
+      `<rect x="${x0}" y="${H - y1}" width="${x1 - x0}" height="${y1 - y0}" fill="rgba(239,68,68,0.14)" ` +
+        `stroke="#ef4444" stroke-width="${unit * 0.008}" stroke-dasharray="${unit * 0.03} ${unit * 0.02}"/>`
+    );
+  }
+  parts.push(`<rect id="engrave-caret" class="engrave-caret" width="0" height="0" fill="#2563eb"/>`);
+  svg.innerHTML = parts.join("");
+  wrap.classList.toggle("overflow", Boolean(usable && !pv.fits));
+
+  $("#engrave-dims").textContent = `${engraveNum(W)} × ${engraveNum(H)} mm surface`;
+  const info = $("#engrave-info");
+  if (usable) {
+    const c = pv.cutting;
+    const block = pv.bbox
+      ? `Engraved area ${engraveNum(pv.bbox[2] - pv.bbox[0])} × ${engraveNum(pv.bbox[3] - pv.bbox[1])} mm · `
+      : "";
+    info.textContent =
+      `${block}Groove ${engraveNum(pv.cut_width_mm)} mm wide · ${c.passes} pass${c.passes === 1 ? "" : "es"} of ` +
+      `${engraveNum(c.pass_depth, 3)} mm · Feed ${c.feed} mm/min, plunge ${c.plunge} mm/min at ${c.rpm} rpm · ` +
+      `T${c.slot || "?"} ${c.tool}`;
+  } else {
+    info.textContent = "";
+  }
+  $("#engrave-warn").textContent = engrave.error || (usable ? pv.warnings.join(" ") : "");
+  renderEngraveCaret();
+}
+
+function engraveCaretLineCol(index) {
+  const lines = engraveEl("text").value.split("\n");
+  let rest = index;
+  for (let i = 0; i < lines.length; i++) {
+    if (rest <= lines[i].length) return [i, rest];
+    rest -= lines[i].length + 1;
+  }
+  return [lines.length - 1, lines[lines.length - 1].length];
+}
+
+function renderEngraveCaret() {
+  const caret = $("#engrave-caret");
+  const ta = engraveEl("text");
+  const pv = engrave.preview;
+  if (!caret) return;
+  if (!pv || document.activeElement !== ta) {
+    caret.setAttribute("width", "0");
+    return;
+  }
+  const H = pv.surface.height;
+  const [li, col] = engraveCaretLineCol(ta.selectionStart || 0);
+  const line = pv.lines[Math.min(li, pv.lines.length - 1)];
+  if (!line) return;
+  const x = line.boundaries[Math.min(col, line.boundaries.length - 1)];
+  const cap = pv.cap_mm;
+  const w = Math.max(cap * 0.06, Math.min(pv.surface.width, H) * 0.004);
+  caret.setAttribute("x", String(x - w / 2));
+  caret.setAttribute("y", String(H - (line.baseline + cap * 1.12)));
+  caret.setAttribute("width", String(w));
+  caret.setAttribute("height", String(cap * 1.36));
+}
+
+function engraveIndexFromPoint(xmm, ymm) {
+  const pv = engrave.preview;
+  const text = engraveEl("text").value;
+  if (!pv || !pv.lines.length) return text.length;
+  let li = 0;
+  let best = Infinity;
+  pv.lines.forEach((line, i) => {
+    const d = Math.abs(ymm - (line.baseline + pv.cap_mm / 2));
+    if (d < best) {
+      best = d;
+      li = i;
+    }
+  });
+  let col = 0;
+  best = Infinity;
+  pv.lines[li].boundaries.forEach((bx, i) => {
+    const d = Math.abs(xmm - bx);
+    if (d < best) {
+      best = d;
+      col = i;
+    }
+  });
+  const lines = text.split("\n");
+  let index = 0;
+  for (let i = 0; i < li && i < lines.length; i++) index += lines[i].length + 1;
+  return Math.min(text.length, index + Math.min(col, (lines[li] || "").length));
+}
+
+async function loadEngraveOptions() {
+  const keepFamily = engrave.ready ? engraveEl("family").value : null;
+  const keepStyle = engrave.ready && engraveEl("font").selectedOptions[0] ? engraveEl("font").selectedOptions[0].textContent : null;
+  engrave.options = await api("/api/engrave/options");
+  const saved = engrave.ready ? {} : loadSavedEngraveForm();
+
+  if (!engrave.ready) {
+    engraveEl("material").innerHTML = engrave.options.materials
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`)
+      .join("");
+    engraveEl("material").value = engrave.options.default_material;
+    engraveEl("size_choice").innerHTML =
+      engrave.options.sizes_mm.map((s) => `<option value="${s}">${s} mm</option>`).join("") +
+      `<option value="custom">Custom…</option>`;
+    engraveEl("size_choice").value = "5";
+    for (const name of ENGRAVE_FIELDS) {
+      if (name === "family" || name === "font" || saved[name] === undefined || saved[name] === null) continue;
+      const el = engraveEl(name);
+      el.value = saved[name];
+      if (el.tagName === "SELECT" && el.value !== saved[name]) el.selectedIndex = Math.max(0, el.selectedIndex);
+    }
+    if (!engraveEl("material").value) engraveEl("material").value = engrave.options.default_material;
+    if (!engraveEl("size_choice").value) engraveEl("size_choice").value = "5";
+    if (saved.depth === undefined) {
+      const mat = engrave.options.materials.find((m) => m.id === engraveEl("material").value);
+      if (mat) engraveEl("depth").value = mat.default_depth_mm;
+    }
+  }
+  buildEngraveFontSelect(keepFamily || saved.family);
+  buildEngraveStyleSelect(keepStyle || saved.style_name);
+  syncEngraveControls();
+  engrave.ready = true;
+}
+
+function wireEngrave() {
+  const form = $("#form-engrave");
+  const ta = engraveEl("text");
+
+  const onFieldChange = (ev) => {
+    const name = ev.target.name;
+    if (name === "family") {
+      const cur = engraveEl("font").selectedOptions[0];
+      buildEngraveStyleSelect(cur ? cur.textContent : "Regular");
+    } else if (name === "material") {
+      const mat = engrave.options && engrave.options.materials.find((m) => m.id === ev.target.value);
+      if (mat) engraveEl("depth").value = mat.default_depth_mm;
+    }
+    syncEngraveControls();
+    saveEngraveForm();
+    scheduleEngravePreview(name === "text" ? 60 : 120);
+    if (name === "width" || name === "height" || name === "origin") renderEngraveSurface();
+  };
+  form.addEventListener("input", onFieldChange);
+  form.addEventListener("change", onFieldChange);
+
+  ta.addEventListener("click", (ev) => {
+    const box = ta.getBoundingClientRect();
+    const pv = engrave.preview;
+    if (pv && box.width > 0 && box.height > 0) {
+      const xmm = ((ev.clientX - box.left) / box.width) * pv.surface.width;
+      const ymm = pv.surface.height - ((ev.clientY - box.top) / box.height) * pv.surface.height;
+      const idx = engraveIndexFromPoint(xmm, ymm);
+      ta.setSelectionRange(idx, idx);
+    }
+    renderEngraveCaret();
+  });
+  for (const evName of ["focus", "blur", "keyup", "select"]) ta.addEventListener(evName, renderEngraveCaret);
+  document.addEventListener("selectionchange", () => {
+    if (document.activeElement === ta) renderEngraveCaret();
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const params = engraveParams();
+    if (!params.text.trim()) {
+      toast("Click the surface and type the text to engrave first.", true);
+      ta.focus();
+      return;
+    }
+    try {
+      await api("/api/jobs/engrave", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      });
+      toast("Engraving toolpath generation started!");
+      await loadJobs();
+      switchTab("queue");
+      loadEngraveOptions().catch(() => {}); // refresh the "Most used" fonts
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+}
+
+async function initEngrave() {
+  try {
+    await loadEngraveOptions();
+    renderEngraveSurface();
+    scheduleEngravePreview(0);
+  } catch (err) {
+    $("#engrave-warn").textContent = `Engrave Text is unavailable: ${err.message}`;
+  }
+}
+
 function wireEvents() {
   $$("#tabs .tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   document.addEventListener("click", (e) => {
@@ -651,8 +1058,10 @@ function wireEvents() {
     b.addEventListener("click", () => {
       $$("#create-subtabs .subtab").forEach((x) => x.classList.toggle("active", x === b));
       $$(".panel-form").forEach((f) => f.classList.toggle("active", f.id === `form-${b.dataset.form}`));
+      if (b.dataset.form === "engrave") scheduleEngravePreview(0);
     })
   );
+  wireEngrave();
 
   $("#form-coin").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -840,6 +1249,7 @@ function wireEvents() {
 async function init() {
   wireEvents();
   await Promise.all([loadContext(), loadTools(), loadJobs()]);
+  await initEngrave();
   setInterval(loadContext, 2500);
   setInterval(loadJobs, 4000);
   setInterval(refreshCameraImages, 600);

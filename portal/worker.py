@@ -9,7 +9,16 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from portal.cam import coin_cam, gcode_rough_check, gcode_safe_finish, gcode_shoulder_relief, gcode_sim, metal_safety, rotary_cam
+from portal.cam import (
+    coin_cam,
+    gcode_rough_check,
+    gcode_safe_finish,
+    gcode_shoulder_relief,
+    gcode_sim,
+    metal_safety,
+    rotary_cam,
+    text_engrave,
+)
 from portal.cam.tool_library import build_tool_checklist, load_library
 from portal.db import PortalDB
 
@@ -35,6 +44,18 @@ def _exec_rotary(stl_path: str, params: dict[str, Any], out_dir: str, lib_path: 
         res["sim_summary"] = metal_safety.merge_metal_safety(res.get("sim_summary") or {}, audit)
         if audit["warnings"]:
             lines.append(f"Metal safety ({op.get('op')}): " + "; ".join(audit["warnings"]))
+    res["logs"] = "\n".join(lines)
+    return res
+
+
+def _exec_engrave(params: dict[str, Any], out_dir: str, lib_path: str, fonts_dir: str) -> dict[str, Any]:
+    lines: list[str] = []
+    res = text_engrave.build_engrave_job(params, out_dir, lib_path, fonts_dir, log=lines.append)
+    material = text_engrave.MATERIALS[str(params.get("material") or text_engrave.DEFAULT_MATERIAL)]["stock"]
+    audit = metal_safety.audit_gcode_metal_safety(res["nc_path"], lib_path, material=material)
+    res["sim_summary"] = metal_safety.merge_metal_safety(res.get("sim_summary") or {}, audit)
+    if audit["warnings"]:
+        lines.append("Metal safety audit: " + "; ".join(audit["warnings"]))
     res["logs"] = "\n".join(lines)
     return res
 
@@ -157,10 +178,11 @@ def checklist_from_gcode_meta(meta: dict[str, Any], lib_path: str | Path) -> dic
 class CamWorker:
     """Runs one CPU-bound CAM or simulation job at a time in a worker process."""
 
-    def __init__(self, db: PortalDB, jobs_dir: Path, tool_library_path: Path) -> None:
+    def __init__(self, db: PortalDB, jobs_dir: Path, tool_library_path: Path, fonts_dir: Path | None = None) -> None:
         self.db = db
         self.jobs_dir = jobs_dir
         self.tool_library_path = tool_library_path
+        self.fonts_dir = fonts_dir or (tool_library_path.parent / "fonts")
         self._pool = ProcessPoolExecutor(
             max_workers=1,
             mp_context=multiprocessing.get_context("spawn"),
@@ -188,6 +210,31 @@ class CamWorker:
                 )
             except Exception as exc:
                 logger.error("coin job %s failed: %s", job_id, exc, exc_info=True)
+                self.db.update_job(job_id, status="failed", error=str(exc), logs=traceback.format_exc())
+
+        fut.add_done_callback(_done)
+
+    def submit_engrave(self, job_id: str, params: dict[str, Any], out_dir: Path) -> None:
+        fut = self._pool.submit(_exec_engrave, params, str(out_dir), str(self.tool_library_path), str(self.fonts_dir))
+
+        def _done(f):
+            try:
+                res = f.result()
+                self.db.update_job(
+                    job_id,
+                    status="queued",
+                    nc_path=res["nc_path"],
+                    estimated_sec=res["estimated_sec"],
+                    checklist=res["checklist"],
+                    sim_summary=res["sim_summary"],
+                    artifacts=res["artifacts"],
+                    logs=res["logs"],
+                    error="",
+                )
+            except ValueError as exc:  # a problem the operator can fix, such as text that does not fit
+                self.db.update_job(job_id, status="failed", error=str(exc), logs=str(exc))
+            except Exception as exc:
+                logger.error("engrave job %s failed: %s", job_id, exc, exc_info=True)
                 self.db.update_job(job_id, status="failed", error=str(exc), logs=traceback.format_exc())
 
         fut.add_done_callback(_done)

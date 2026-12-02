@@ -58,6 +58,25 @@ git fetch upstream
 git merge upstream/main
 ```
 
+## Engrave Text
+
+The portal's **Create Job → Engrave Text** form engraves lettering on a flat, rectangular surface. Enter the surface size, pick a material, font, letter height and alignment, then click the drawing of the surface and type. Enter starts a new line, and each line is justified on its own. The drawing is to scale and shows the groove at its real width.
+
+- **Size** is the height of a capital letter in millimetres.
+- **Offsets** for left, right, top and bottom alignment are measured from the edge of the surface to the nearest edge of the cut.
+- **Depth** defaults to a value suited to the material (0.15 mm in aluminum, 0.5 mm in hardwood) and can be changed. Feeds come from the selected tool in the tool library, scaled for the material; deeper engraving is split into several passes.
+- **Filled letters** clears the inside of each letter with passes that follow its shape. **Outline only** traces the edge. **Single-line** (Hershey) fonts cut each stroke once and are the fastest.
+- Strokes narrower than the groove the tool leaves are cut down their middle, so they come out wider than drawn. The form warns when that applies.
+- The work origin is the front-left corner of the surface (or its centre), with Z=0 on the top face.
+
+Fonts are not kept in git. Download them once into `config/fonts/`:
+
+```bash
+python3 scripts/fetch-fonts.py
+```
+
+That fetches about 50 outline families from Google Fonts and the single-line Hershey fonts, laid out as `config/fonts/<Category>/<Family>/<Style>.ttf`. To add your own, drop `.ttf` or `.otf` files into a folder such as `config/fonts/Custom/My Font/Regular.ttf`. The font list puts the families used most often at the top.
+
 ## Touchscreen
 
 The panel is a normal HDMI display plus a USB touch device. The pixels stay on the host; the container does not take over the Jetson display.
